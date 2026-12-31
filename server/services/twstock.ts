@@ -4,6 +4,7 @@
 //   • 收盤行情：TWSE OpenAPI STOCK_DAY_ALL、TPEx OpenAPI daily close quotes
 //   • 三大法人：TWSE T86、TPEx insti/dailyTrade（或 openapi 備援）
 //   • 股票清單：TWSE t187ap03_L、TPEx mopsfin_t187ap03_O
+//   • 分時走勢：鉅亨網 ws.api.cnyes.com charting/history（1 分鐘）
 import { outboundFetch } from "../_core/fetch";
 import { aggregateTrend, TREND_INTERVAL_MONTHS, TREND_INTERVAL_POINTS } from "../../shared/stock";
 import type { InstitutionPayload, InstitutionRow, Market, Quote, SearchHit, TrendInterval, TrendPoint, VolumeLevel, VolumeStat } from "../../shared/stock";
@@ -562,6 +563,50 @@ export async function getTrend(
     points,
     source: market === "tse" ? "證交所 STOCK_DAY 每日行情" : "櫃買中心 個股日成交資訊",
   };
+}
+
+/**
+ * 個股分時走勢（當日盤中，1 分鐘一根）：收盤價 + 成交量（張）。
+ * 資料來源：鉅亨網公開 charting history（resolution=1），取最近一個交易時段。
+ * 抓不到時回傳 null（介面顯示無資料，不造假）。
+ */
+export async function getIntraday(
+  code: string,
+  market: Market,
+): Promise<{ code: string; market: Market; points: TrendPoint[]; source: string } | null> {
+  const now = Math.floor(Date.now() / 1000);
+  const from = now - 5 * 86400;
+  const symbol = `TWS:${code}:STOCK`;
+  const url = `https://ws.api.cnyes.com/ws/api/v1/charting/history?resolution=1&symbol=${encodeURIComponent(symbol)}&from=${from}&to=${now}`;
+  const body = await getJson<{
+    statusCode?: number;
+    data?: { s?: string; t?: number[]; c?: number[]; v?: number[] };
+  }>(url);
+  const d = body?.data;
+  if (!d || d.s !== "ok" || !Array.isArray(d.t) || d.t.length === 0) return null;
+
+  const rows = d.t
+    .map((ts, i) => ({ ts, close: d.c?.[i] ?? null, lots: d.v?.[i] ?? 0 }))
+    .filter((r) => r.close != null && r.close > 0)
+    .sort((a, b) => a.ts - b.ts);
+  if (rows.length < 2) return null;
+
+  // 只留最後一個交易日（台北時間）
+  const dayOf = (ts: number) => new Date(ts * 1000 + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const lastDay = dayOf(rows[rows.length - 1].ts);
+  const points: TrendPoint[] = rows
+    .filter((r) => dayOf(r.ts) === lastDay)
+    .map((r) => {
+      const iso = new Date(r.ts * 1000 + 8 * 3600 * 1000).toISOString();
+      return {
+        date: lastDay,
+        time: iso.slice(11, 16),
+        close: r.close as number,
+        lots: Math.round(r.lots),
+      };
+    });
+  if (points.length < 2) return null;
+  return { code, market, points, source: "鉅亨網 分時走勢（1 分鐘）" };
 }
 
 /**
