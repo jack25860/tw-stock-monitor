@@ -1,4 +1,4 @@
-// 共用型別與格式化工具（client / server 皆可使用）
+// ── 共用型別與格式化工具（client / server 皆可使用）
 
 export type Market = "tse" | "otc";
 
@@ -85,6 +85,8 @@ export interface VolumeStat {
 export interface TrendPoint {
   /** 交易日 yyyy-mm-dd */
   date: string;
+  /** 分時走勢的時刻 HH:MM（僅 interval = intraday 時提供） */
+  time?: string;
   /** 收盤價（元） */
   close: number;
   /** 成交量（張） */
@@ -98,17 +100,32 @@ export interface TrendPayload {
   source: string;
 }
 
-/** 走勢圖週期：每日 / 每週 / 每月 */
-export type TrendInterval = "day" | "week" | "month";
+/** 走勢圖週期：分時 / 每日 / 每週 / 每月 */
+export type TrendInterval = "intraday" | "day" | "week" | "month";
 
 export const TREND_INTERVAL_LABEL: Record<TrendInterval, string> = {
+  intraday: "分時",
   day: "每日",
   week: "每週",
   month: "每月",
 };
 
+/** 台股盤中交易時段（分鐘，自 00:00 起算）：09:00 ~ 13:30 */
+export const SESSION_START_MIN = 9 * 60;
+export const SESSION_END_MIN = 13 * 60 + 30;
+
+/** 分時走勢的 X 軸刻度（HH:MM） */
+export const INTRADAY_TICKS = ["09:00", "10:00", "11:00", "12:00", "13:00", "13:30"];
+
+/** "HH:MM" → 自 00:00 起算的分鐘數 */
+export function hhmmToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(":").map(Number);
+  return h * 60 + m;
+}
+
 /** 每個週期需要的回溯月數（日線 3 個月、週線 12 個月、月線 36 個月） */
 export const TREND_INTERVAL_MONTHS: Record<TrendInterval, number> = {
+  intraday: 0,
   day: 3,
   week: 12,
   month: 36,
@@ -116,6 +133,7 @@ export const TREND_INTERVAL_MONTHS: Record<TrendInterval, number> = {
 
 /** 每個週期顯示的點數上限 */
 export const TREND_INTERVAL_POINTS: Record<TrendInterval, number> = {
+  intraday: 300,
   day: 60,
   week: 52,
   month: 36,
@@ -134,7 +152,7 @@ function weekKey(date: string): string {
  * 收盤價取該期間最後一個交易日收盤，成交量為期間加總，日期標在期間最後一個交易日。
  */
 export function aggregateTrend(points: TrendPoint[], interval: TrendInterval): TrendPoint[] {
-  if (interval === "day") return points;
+  if (interval === "day" || interval === "intraday") return points;
   const buckets = new Map<string, TrendPoint>();
   for (const p of points) {
     const key = interval === "week" ? weekKey(p.date) : p.date.slice(0, 7);
