@@ -1,0 +1,28 @@
+name: Import source snapshot
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: Tarball URL of the source snapshot
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download and extract snapshot
+        run: |
+          curl -fsSL -o /tmp/src.tgz "${{ inputs.url }}"
+          tar xzf /tmp/src.tgz -C .
+      - name: Commit and push
+        run: |
+          git config user.name "Teamily Agent"
+          git config user.email "agent@teamily.ai"
+          git add -A
+          git commit -m "台股監控看板：自選清單、即時報價、爆量標示、三大法人、走勢圖（每 3 秒更新）" || echo "nothing to commit"
+          git push
