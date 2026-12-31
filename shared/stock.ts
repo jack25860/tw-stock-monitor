@@ -98,6 +98,58 @@ export interface TrendPayload {
   source: string;
 }
 
+/** 走勢圖週期：每日 / 每週 / 每月 */
+export type TrendInterval = "day" | "week" | "month";
+
+export const TREND_INTERVAL_LABEL: Record<TrendInterval, string> = {
+  day: "每日",
+  week: "每週",
+  month: "每月",
+};
+
+/** 每個週期需要的回溯月數（日線 3 個月、週線 12 個月、月線 36 個月） */
+export const TREND_INTERVAL_MONTHS: Record<TrendInterval, number> = {
+  day: 3,
+  week: 12,
+  month: 36,
+};
+
+/** 每個週期顯示的點數上限 */
+export const TREND_INTERVAL_POINTS: Record<TrendInterval, number> = {
+  day: 60,
+  week: 52,
+  month: 36,
+};
+
+/** 取該日期所屬週的星期一（yyyy-mm-dd） */
+function weekKey(date: string): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  const dow = (d.getUTCDay() + 6) % 7; // 週一 = 0
+  d.setUTCDate(d.getUTCDate() - dow);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * 把日線資料聚合成週線或月線：
+ * 收盤價取該期間最後一個交易日收盤，成交量為期間加總，日期標在期間最後一個交易日。
+ */
+export function aggregateTrend(points: TrendPoint[], interval: TrendInterval): TrendPoint[] {
+  if (interval === "day") return points;
+  const buckets = new Map<string, TrendPoint>();
+  for (const p of points) {
+    const key = interval === "week" ? weekKey(p.date) : p.date.slice(0, 7);
+    const cur = buckets.get(key);
+    if (cur) {
+      cur.close = p.close;
+      cur.lots += p.lots;
+      cur.date = p.date;
+    } else {
+      buckets.set(key, { date: p.date, close: p.close, lots: p.lots });
+    }
+  }
+  return [...buckets.values()].sort((a, b) => a.date.localeCompare(b.date));
+}
+
 export const VOLUME_LEVEL_LABEL: Record<VolumeLevel, string> = {
   explosive: "爆量",
   heavy: "大量",
