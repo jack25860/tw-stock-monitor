@@ -1,1 +1,61 @@
-__YML__
+name: Deploy to GitHub Pages
+
+# 把「台股監控看板」的靜態版（client + 瀏覽器直連證交所公開端點）發佈到
+# https://<owner>.github.io/tw-stock-monitor/
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # pnpm 版本取自 package.json 的 packageManager
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build (static / GitHub Pages)
+        run: pnpm exec vite build --config vite.pages.config.ts
+
+      - name: Prepare output
+        run: |
+          mv dist-pages/index.pages.html dist-pages/index.html
+          cp dist-pages/index.html dist-pages/404.html
+          touch dist-pages/.nojekyll
+          ls -la dist-pages
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-pages
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
