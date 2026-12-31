@@ -1,0 +1,170 @@
+import { useMemo } from "react";
+import { trpc } from "@/_core/trpc";
+import { cn } from "@/lib/utils";
+import { fmtLots, fmtPrice, type TrendPoint } from "@shared/stock";
+
+interface Props {
+  code: string | null;
+  market: string | null;
+  name?: string;
+}
+
+const W = 720;
+const H = 200;
+const VOL_H = 46;
+const PAD_L = 8;
+const PAD_R = 8;
+const PAD_T = 10;
+const PAD_B = 18;
+
+/** 個股日線走勢圖：收盤價折線 + 下方成交量長條（純 SVG） */
+export function TrendChart({ code, market, name }: Props) {
+  const query = trpc.stock.trend.useQuery(
+    { code: code ?? "", market: (market as "tse" | "otc") ?? undefined },
+    { enabled: !!code, staleTime: 5 * 60_000, retry: false },
+  );
+
+  const points: TrendPoint[] = useMemo(
+    () => (query.data && query.data.available ? query.data.points : []),
+    [query.data],
+  );
+
+  const geom = useMemo(() => {
+    if (points.length < 2) return null;
+    const closes = points.map((p) => p.close);
+    const min = Math.min(...closes);
+    const max = Math.max(...closes);
+    const span = max - min || 1;
+    const plotW = W - PAD_L - PAD_R;
+    const plotH = H - PAD_T - PAD_B;
+    const x = (i: number) => PAD_L + (i / (points.length - 1)) * plotW;
+    const y = (v: number) => PAD_T + (1 - (v - min) / span) * plotH;
+    const line = points.map((p, i) => `${x(i).toFixed(1)},${y(p.close).toFixed(1)}`).join(" ");
+    const area = `${PAD_L},${PAD_T + plotH} ${line} ${PAD_L + plotW},${PAD_T + plotH}`;
+    const maxLots = Math.max(...points.map((p) => p.lots), 1);
+    const barW = Math.max(1.5, plotW / points.length - 1.2);
+    const bars = points.map((p, i) => ({
+      x: x(i) - barW / 2,
+      h: Math.max(1, (p.lots / maxLots) * VOL_H),
+      up: i === 0 ? p.close >= points[0].close : p.close >= points[i - 1].close,
+    }));
+    const first = points[0];
+    const last = points[points.length - 1];
+    const changePct = ((last.close - first.close) / first.close) * 100;
+    return { min, max, line, area, bars, barW, first, last, changePct, plotH };
+  }, [points]);
+
+  if (!code) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center">
+        <p className="text-sm text-foreground/80">請先從上方清單點選一檔股票</p>
+        <p className="text-xs text-muted-foreground">點選後這裡會顯示近 60 個交易日的收盤價走勢與成交量</p>
+      </div>
+    );
+  }
+
+  if (query.isLoading) {
+    return (
+      <div className="space-y-2 p-5">
+        <div className="h-4 w-40 animate-pulse rounded bg-muted/50" />
+        <div className="h-48 animate-pulse rounded bg-muted/30" />
+      </div>
+    );
+  }
+
+  if (query.isError || !query.data) {
+    return (
+      <div className="px-6 py-12 text-center text-sm text-muted-foreground">
+        無法取得走勢資料，請稍後重新整理。
+      </div>
+    );
+  }
+
+  if (!query.data.available || !geom) {
+    return (
+      <div className="flex flex-col items-center gap-2 px-6 py-12 text-center">
+        <p className="text-sm text-foreground/80">{code} 尚無日線走勢資料</p>
+        <p className="max-w-sm text-xs leading-relaxed text-muted-foreground">
+          {"message" in query.data ? query.data.message : "交易所尚未提供此檔的日線資料"}
+        </p>
+      </div>
+    );
+  }
+
+  const up = geom.changePct >= 0;
+  const stroke = up ? "var(--up)" : "var(--down)";
+
+  return (
+    <div className="p-4 sm:p-5">
+      <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <div className="flex items-baseline gap-2">
+            <span className="num text-lg font-bold text-amber">{code}</span>
+            <span className="text-lg font-bold text-foreground">{name || code}</span>
+            <span className="rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">
+              {query.data.market === "tse" ? "上市" : "上櫃"}
+            </span>
+          </div>
+          <p className="mt-1 text-[11px] text-muted-foreground">
+            近 <span className="num text-foreground/80">{points.length}</span> 個交易日 ·{" "}
+            <span className="num text-foreground/80">{geom.first.date}</span> ~{" "}
+            <span className="num text-foreground/80">{geom.last.date}</span> · {query.data.source}
+          </p>
+        </div>
+        <div className="text-right">
+          <div className="num text-xl font-bold text-foreground">{fmtPrice(geom.last.close)}</div>
+          <div className={cn("num text-xs font-bold", up ? "text-up" : "text-down")}>
+            區間 {up ? "+" : ""}
+            {geom.changePct.toFixed(2)}%
+          </div>
+        </div>
+      </div>
+
+      <div className="overflow-hidden rounded-lg border border-border bg-[#0d141c]/60 p-2">
+        <svg viewBox={`0 0 ${W} ${H + VOL_H + 6}`} className="block h-auto w-full" role="img" aria-label={`${code} 近 ${points.length} 日走勢`}>
+          {/* 價格區間參考線 */}
+          {[0, 0.5, 1].map((t) => {
+            const yy = PAD_T + t * geom.plotH;
+            return (
+              <g key={t}>
+                <line x1={PAD_L} x2={W - PAD_R} y1={yy} y2={yy} stroke="var(--border)" strokeWidth="1" strokeDasharray="3 4" opacity="0.7" />
+                <text x={W - PAD_R} y={yy - 3} textAnchor="end" fontSize="9" fill="var(--muted-foreground)" className="num">
+                  {fmtPrice(geom.max - t * (geom.max - geom.min))}
+                </text>
+              </g>
+            );
+          })}
+          <polygon points={geom.area} fill={stroke} opacity="0.08" />
+          <polyline points={geom.line} fill="none" stroke={stroke} strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round" />
+          <circle
+            cx={PAD_L + (W - PAD_L - PAD_R)}
+            cy={PAD_T + (1 - (geom.last.close - geom.min) / (geom.max - geom.min || 1)) * geom.plotH}
+            r="3"
+            fill={stroke}
+          />
+          {/* 成交量長條 */}
+          {geom.bars.map((b, i) => (
+            <rect
+              key={i}
+              x={b.x}
+              y={H + 4 + (VOL_H - b.h)}
+              width={geom.barW}
+              height={b.h}
+              fill={b.up ? "var(--up)" : "var(--down)"}
+              opacity="0.45"
+            />
+          ))}
+          <text x={PAD_L} y={H + 2} fontSize="9" fill="var(--muted-foreground)">
+            成交量（張）· 最大 {fmtLots(Math.max(...points.map((p) => p.lots)))}
+          </text>
+          <text x={PAD_L} y={H + VOL_H + 16} fontSize="9" fill="var(--muted-foreground)" className="num">
+            {geom.first.date}
+          </text>
+          <text x={W - PAD_R} y={H + VOL_H + 16} fontSize="9" fill="var(--muted-foreground)" textAnchor="end" className="num">
+            {geom.last.date}
+          </text>
+        </svg>
+      </div>
+    </div>
+  );
+}
