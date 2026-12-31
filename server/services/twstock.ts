@@ -61,7 +61,7 @@ function tpexDate(s: string | null | undefined): string | null {
   return `${Number(m[1]) + 1911}-${String(m[2]).padStart(2, "0")}-${String(m[3]).padStart(2, "0")}`;
 }
 
-// ── 股票清單（代號 → 名稱 / 市場 / 產業） ─────────────────────────────────
+// ── 股票清單（代號 → 名稱 / 市場 / 產業） ──────────────────────────────────
 let symbolCache: { at: number; rows: SearchHit[]; byCode: Map<string, SearchHit> } | null = null;
 const SYMBOL_TTL = 6 * 60 * 60 * 1000;
 
@@ -134,7 +134,7 @@ export async function probeSymbol(code: string): Promise<SearchHit | null> {
   return null;
 }
 
-// ── 即時報價（MIS） ────────────────────────────────────────────────────────
+// ── 即時報價（MIS） ─────────────────────────────────────────────────────────
 interface MisMsg {
   c?: string; n?: string; z?: string; y?: string; o?: string; h?: string; l?: string;
   v?: string; tv?: string; t?: string; d?: string; ex?: string;
@@ -178,9 +178,11 @@ export async function fetchMis(items: { code: string; market: Market }[]): Promi
 
       const market = slice[idx].market;
       const prevClose = num(msg.y);
-      const price = num(msg.z) ?? null;
+      // 盤中 z 常為 "-"（尚無最新成交價），實際成交價在 trade.z；tv 同理在 trade.v
+      const trade = (msg as { trade?: { z?: string; v?: string | number; t?: string } }).trade;
+      const price = num(msg.z) ?? num(trade?.z) ?? null;
       const volumeLots = num(msg.v); // v = 當日累計成交量（張）
-      const lastVolumeLots = num(msg.tv); // tv = 當盤成交量（張）
+      const lastVolumeLots = num(msg.tv) ?? num(trade?.v); // tv = 當盤成交量（張）
       const change = price != null && prevClose != null ? price - prevClose : null;
       const changePercent = change != null && prevClose ? (change / prevClose) * 100 : null;
 
@@ -399,7 +401,7 @@ async function loadInstitutionDay(market: Market, from: string): Promise<{ date:
   return null;
 }
 
-// ── 成交量爆量：近 20 日均量 + 盤中推估 ────────────────────────────────────
+// ── 成交量爆量：近 20 日均量 + 盤中推估 ────────────────────────────────
 // 均量取當月與前一個月的每日成交量（證交所 STOCK_DAY / 櫃買中心 tradingStock），
 // 排除當日，最多取最近 20 個交易日。盤中則以交易時間進度推估全日量。
 interface DayVolume {
@@ -524,9 +526,9 @@ export async function getVolumeStats(
 }
 
 /**
- * 個股走勢：收盤價與成交量（張），可選每日 / 每週 / 每月。
+ * 個股日線走勢：近 N 個交易日的收盤價與成交量（張）。
  * 資料來源同量比：證交所 STOCK_DAY / 櫃買中心 tradingStock（含收盤價），
- * 依週期回溯 3 / 12 / 36 個月，日線再聚合成週線或月線。
+ * 取當月與前兩個月，依日期排序後取最後 N 筆有收盤價的交易日。
  */
 export async function getTrend(
   code: string,
