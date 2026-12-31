@@ -10,11 +10,13 @@
 // 無法直連的：mis.twse.com.tw（即時報價，沒有 CORS 標頭）、櫃買中心（沒有 CORS 標頭）。
 // 因此本版報價為「最近交易日收盤行情」，上櫃個股與其法人資料顯示為無法取得（不造假）。
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { aggregateTrend, TREND_INTERVAL_MONTHS, TREND_INTERVAL_POINTS } from "@shared/stock";
 import type {
   InstitutionRow,
   Market,
   Quote,
   SearchHit,
+  TrendInterval,
   TrendPoint,
   VolumeLevel,
   VolumeStat,
@@ -374,16 +376,20 @@ type TrendResult =
   | { available: true; code: string; market: Market; points: TrendPoint[]; source: string }
   | { available: false; code: string; market: Market; message: string };
 
-async function fetchTrend(code: string, market: Market | undefined): Promise<TrendResult> {
+async function fetchTrend(
+  code: string,
+  market: Market | undefined,
+  interval: TrendInterval = "day",
+): Promise<TrendResult> {
   const mkt: Market = market ?? "tse";
   const book = await loadCloseBook();
   const anchor = book.date ?? todayTaipei();
   try {
-    const rows = await loadHistory(code, anchor, 3);
-    const points: TrendPoint[] = rows
+    const rows = await loadHistory(code, anchor, TREND_INTERVAL_MONTHS[interval]);
+    const daily: TrendPoint[] = rows
       .filter((r) => r.close != null)
-      .map((r) => ({ date: r.date, close: r.close as number, lots: Math.round(r.lots) }))
-      .slice(-60);
+      .map((r) => ({ date: r.date, close: r.close as number, lots: Math.round(r.lots) }));
+    const points = aggregateTrend(daily, interval).slice(-TREND_INTERVAL_POINTS[interval]);
     if (points.length < 2) {
       return { available: false, code, market: mkt, message: "證交所尚未提供此檔的日線資料" };
     }
@@ -490,10 +496,14 @@ function useSearchQuery(input: { query: string; limit?: number }, opts: QueryOpt
   });
 }
 
-function useTrendQuery(input: { code: string; market?: Market }, opts: QueryOpts = {}) {
+function useTrendQuery(
+  input: { code: string; market?: Market; interval?: TrendInterval },
+  opts: QueryOpts = {},
+) {
+  const interval = input.interval ?? "day";
   return useQuery({
-    queryKey: ["static", "trend", input.code, input.market ?? ""],
-    queryFn: () => fetchTrend(input.code, input.market),
+    queryKey: ["static", "trend", input.code, input.market ?? "", interval],
+    queryFn: () => fetchTrend(input.code, input.market, interval),
     enabled: !!input.code && (opts.enabled ?? true),
     staleTime: opts.staleTime ?? 5 * 60_000,
     retry: false,
