@@ -5,7 +5,8 @@
 //   • 三大法人：TWSE T86、TPEx insti/dailyTrade（或 openapi 備援）
 //   • 股票清單：TWSE t187ap03_L、TPEx mopsfin_t187ap03_O
 import { outboundFetch } from "../_core/fetch";
-import type { InstitutionPayload, InstitutionRow, Market, Quote, SearchHit, TrendPoint, VolumeLevel, VolumeStat } from "../../shared/stock";
+import { aggregateTrend, TREND_INTERVAL_MONTHS, TREND_INTERVAL_POINTS } from "../../shared/stock";
+import type { InstitutionPayload, InstitutionRow, Market, Quote, SearchHit, TrendInterval, TrendPoint, VolumeLevel, VolumeStat } from "../../shared/stock";
 
 const UA = "Mozilla/5.0 (compatible; TwStockBoard/1.0)";
 const TIMEOUT = 12_000;
@@ -60,7 +61,7 @@ function tpexDate(s: string | null | undefined): string | null {
   return `${Number(m[1]) + 1911}-${String(m[2]).padStart(2, "0")}-${String(m[3]).padStart(2, "0")}`;
 }
 
-// ── 股票清單（代號 → 名稱 / 市場 / 產業） ──────────────────────────────────
+// ── 股票清單（代號 → 名稱 / 市場 / 產業） ─────────────────────────────────
 let symbolCache: { at: number; rows: SearchHit[]; byCode: Map<string, SearchHit> } | null = null;
 const SYMBOL_TTL = 6 * 60 * 60 * 1000;
 
@@ -133,7 +134,7 @@ export async function probeSymbol(code: string): Promise<SearchHit | null> {
   return null;
 }
 
-// ── 即時報價（MIS） ─────────────────────────────────────────────────────────
+// ── 即時報價（MIS） ────────────────────────────────────────────────────────
 interface MisMsg {
   c?: string; n?: string; z?: string; y?: string; o?: string; h?: string; l?: string;
   v?: string; tv?: string; t?: string; d?: string; ex?: string;
@@ -398,7 +399,7 @@ async function loadInstitutionDay(market: Market, from: string): Promise<{ date:
   return null;
 }
 
-// ── 成交量爆量：近 20 日均量 + 盤中推估 ────────────────────────────────
+// ── 成交量爆量：近 20 日均量 + 盤中推估 ────────────────────────────────────
 // 均量取當月與前一個月的每日成交量（證交所 STOCK_DAY / 櫃買中心 tradingStock），
 // 排除當日，最多取最近 20 個交易日。盤中則以交易時間進度推估全日量。
 interface DayVolume {
@@ -523,19 +524,19 @@ export async function getVolumeStats(
 }
 
 /**
- * 個股日線走勢：近 N 個交易日的收盤價與成交量（張）。
+ * 個股走勢：收盤價與成交量（張），可選每日 / 每週 / 每月。
  * 資料來源同量比：證交所 STOCK_DAY / 櫃買中心 tradingStock（含收盤價），
- * 取當月與前兩個月，依日期排序後取最後 N 筆有收盤價的交易日。
+ * 依週期回溯 3 / 12 / 36 個月，日線再聚合成週線或月線。
  */
 export async function getTrend(
   code: string,
   market: Market,
-  days = 60,
+  interval: TrendInterval = "day",
 ): Promise<{ code: string; market: Market; points: TrendPoint[]; source: string } | null> {
   const today = todayTaipei();
   const [y, m] = today.split("-").map(Number);
   const months: [number, number][] = [];
-  for (let k = 0; k < 3; k++) {
+  for (let k = 0; k < TREND_INTERVAL_MONTHS[interval]; k++) {
     let yy = y;
     let mm = m - k;
     while (mm <= 0) {
@@ -550,7 +551,8 @@ export async function getTrend(
     if (r.close == null || r.close <= 0) continue;
     byDate.set(r.date, { date: r.date, close: r.close, lots: Math.round(r.lots) });
   }
-  const points = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date)).slice(-days);
+  const daily = [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+  const points = aggregateTrend(daily, interval).slice(-TREND_INTERVAL_POINTS[interval]);
   if (points.length < 2) return null;
   return {
     code,
