@@ -7,8 +7,9 @@
 //   • 個股日線      www.twse.com.tw/rwd/zh/afterTrading/STOCK_DAY
 //   • 三大法人      www.twse.com.tw/rwd/zh/fund/T86
 //   • 上市股票清單  openapi.twse.com.tw/v1/opendata/t187ap03_L
+//   • 盤中即時報價  鉅亨網 ws.api.cnyes.com（quote/quotes、charting/history）
 // 無法直連的：mis.twse.com.tw（即時報價，沒有 CORS 標頭）、櫃買中心（沒有 CORS 標頭）。
-// 因此本版報價為「最近交易日收盤行情」，上櫃個股與其法人資料顯示為無法取得（不造假）。
+// 因此本版上櫃個股與其法人資料顯示為無法取得（不造假）。
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { aggregateTrend, TREND_INTERVAL_MONTHS, TREND_INTERVAL_POINTS } from "@shared/stock";
 import type {
@@ -463,12 +464,55 @@ type TrendResult =
   | { available: true; code: string; market: Market; points: TrendPoint[]; source: string }
   | { available: false; code: string; market: Market; message: string };
 
+/** 分時走勢（當日盤中，1 分鐘一根）：鉅亨網公開 charting history，有 CORS 標頭 */
+async function fetchIntraday(code: string, market: Market): Promise<TrendResult> {
+  const now = Math.floor(Date.now() / 1000);
+  const from = now - 5 * 86400;
+  const symbol = `TWS:${code}:STOCK`;
+  try {
+    const body = await getJson<{
+      statusCode?: number;
+      data?: { s?: string; t?: number[]; c?: number[]; v?: number[] };
+    }>(
+      `https://ws.api.cnyes.com/ws/api/v1/charting/history?resolution=1&symbol=${encodeURIComponent(symbol)}&from=${from}&to=${now}`,
+    );
+    const d = body?.data;
+    if (!d || d.s !== "ok" || !Array.isArray(d.t) || d.t.length === 0) {
+      return { available: false, code, market, message: "此檔尚無當日分時走勢資料" };
+    }
+    const rows = d.t
+      .map((ts, i) => ({ ts, close: d.c?.[i] ?? null, lots: d.v?.[i] ?? 0 }))
+      .filter((r) => r.close != null && r.close > 0)
+      .sort((a, b) => a.ts - b.ts);
+    if (rows.length < 2) {
+      return { available: false, code, market, message: "此檔尚無當日分時走勢資料" };
+    }
+    const dayOf = (ts: number) => new Date(ts * 1000 + 8 * 3600 * 1000).toISOString().slice(0, 10);
+    const lastDay = dayOf(rows[rows.length - 1].ts);
+    const points: TrendPoint[] = rows
+      .filter((r) => dayOf(r.ts) === lastDay)
+      .map((r) => ({
+        date: lastDay,
+        time: new Date(r.ts * 1000 + 8 * 3600 * 1000).toISOString().slice(11, 16),
+        close: r.close as number,
+        lots: Math.round(r.lots),
+      }));
+    if (points.length < 2) {
+      return { available: false, code, market, message: "此檔尚無當日分時走勢資料" };
+    }
+    return { available: true, code, market, points, source: "鉅亨網 分時走勢（1 分鐘）" };
+  } catch {
+    return { available: false, code, market, message: "無法取得分時走勢資料" };
+  }
+}
+
 async function fetchTrend(
   code: string,
   market: Market | undefined,
   interval: TrendInterval = "day",
 ): Promise<TrendResult> {
   const mkt: Market = market ?? "tse";
+  if (interval === "intraday") return fetchIntraday(code, mkt);
   const book = await loadCloseBook();
   const anchor = book.date ?? todayTaipei();
   try {
@@ -592,7 +636,8 @@ function useTrendQuery(
     queryKey: ["static", "trend", input.code, input.market ?? "", interval],
     queryFn: () => fetchTrend(input.code, input.market, interval),
     enabled: !!input.code && (opts.enabled ?? true),
-    staleTime: opts.staleTime ?? 5 * 60_000,
+    staleTime: opts.staleTime ?? (interval === "intraday" ? 2_000 : 5 * 60_000),
+    refetchInterval: opts.refetchInterval ?? (interval === "intraday" ? 3_000 : undefined),
     retry: false,
   });
 }
