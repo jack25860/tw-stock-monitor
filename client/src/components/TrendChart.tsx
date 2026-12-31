@@ -11,6 +11,12 @@ import {
 
 const INTERVALS: TrendInterval[] = ["day", "week", "month"];
 
+/** X 軸刻度文字：日／週顯示 MM-DD，月顯示 YYYY-MM */
+function fmtAxisDate(date: string, interval: TrendInterval): string {
+  if (interval === "month") return date.slice(0, 7);
+  return date.slice(5);
+}
+
 interface Props {
   code: string | null;
   market: string | null;
@@ -25,7 +31,7 @@ const PAD_R = 8;
 const PAD_T = 10;
 const PAD_B = 18;
 
-/** 個股走勢圖：收盤價折線 + 下方成交量長條（純 SVG），可切換每日 / 每週 / 每月 */
+/** 個股日線走勢圖：收盤價折線 + 下方成交量長條（純 SVG） */
 export function TrendChart({ code, market, name }: Props) {
   const [interval, setInterval] = useState<TrendInterval>("day");
   const query = trpc.stock.trend.useQuery(
@@ -60,8 +66,16 @@ export function TrendChart({ code, market, name }: Props) {
     const first = points[0];
     const last = points[points.length - 1];
     const changePct = ((last.close - first.close) / first.close) * 100;
-    return { min, max, line, area, bars, barW, first, last, changePct, plotH };
-  }, [points]);
+    // X 軸時間刻度：最多 5 格，含頭尾
+    const tickCount = Math.min(points.length, 5);
+    const tickIdx: number[] = [];
+    for (let t = 0; t < tickCount; t++) {
+      const idx = tickCount === 1 ? 0 : Math.round((t * (points.length - 1)) / (tickCount - 1));
+      if (!tickIdx.includes(idx)) tickIdx.push(idx);
+    }
+    const ticks = tickIdx.map((i) => ({ x: x(i), label: fmtAxisDate(points[i].date, interval), idx: i }));
+    return { min, max, line, area, bars, barW, first, last, changePct, plotH, ticks };
+  }, [points, interval]);
 
   if (!code) {
     return (
@@ -151,7 +165,7 @@ export function TrendChart({ code, market, name }: Props) {
       </div>
 
       <div className="overflow-hidden rounded-lg border border-border bg-[#0d141c]/60 p-2">
-        <svg viewBox={`0 0 ${W} ${H + VOL_H + 6}`} className="block h-auto w-full" role="img" aria-label={`${code} 近 ${points.length} 日走勢`}>
+        <svg viewBox={`0 0 ${W} ${H + VOL_H + 26}`} className="block h-auto w-full" role="img" aria-label={`${code} 近 ${points.length} 日走勢`}>
           {/* 價格區間參考線 */}
           {[0, 0.5, 1].map((t) => {
             const yy = PAD_T + t * geom.plotH;
@@ -187,12 +201,29 @@ export function TrendChart({ code, market, name }: Props) {
           <text x={PAD_L} y={H + 2} fontSize="9" fill="var(--muted-foreground)">
             成交量（張）· 最大 {fmtLots(Math.max(...points.map((p) => p.lots)))}
           </text>
-          <text x={PAD_L} y={H + VOL_H + 16} fontSize="9" fill="var(--muted-foreground)" className="num">
-            {geom.first.date}
-          </text>
-          <text x={W - PAD_R} y={H + VOL_H + 16} fontSize="9" fill="var(--muted-foreground)" textAnchor="end" className="num">
-            {geom.last.date}
-          </text>
+          {/* X 軸時間刻度 */}
+          {geom.ticks.map((t) => (
+            <g key={t.idx}>
+              <line
+                x1={t.x}
+                x2={t.x}
+                y1={H + 4 + VOL_H}
+                y2={H + 4 + VOL_H + 4}
+                stroke="var(--border)"
+                strokeWidth="1"
+              />
+              <text
+                x={t.x}
+                y={H + VOL_H + 18}
+                fontSize="9"
+                fill="var(--muted-foreground)"
+                textAnchor={t.idx === 0 ? "start" : t.idx === points.length - 1 ? "end" : "middle"}
+                className="num"
+              >
+                {t.label}
+              </text>
+            </g>
+          ))}
         </svg>
       </div>
     </div>
