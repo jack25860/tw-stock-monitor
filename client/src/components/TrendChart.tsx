@@ -1,7 +1,15 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { trpc } from "@/_core/trpc";
 import { cn } from "@/lib/utils";
-import { fmtLots, fmtPrice, type TrendPoint } from "@shared/stock";
+import {
+  fmtLots,
+  fmtPrice,
+  TREND_INTERVAL_LABEL,
+  type TrendInterval,
+  type TrendPoint,
+} from "@shared/stock";
+
+const INTERVALS: TrendInterval[] = ["day", "week", "month"];
 
 interface Props {
   code: string | null;
@@ -17,10 +25,11 @@ const PAD_R = 8;
 const PAD_T = 10;
 const PAD_B = 18;
 
-/** 個股日線走勢圖：收盤價折線 + 下方成交量長條（純 SVG） */
+/** 個股走勢圖：收盤價折線 + 下方成交量長條（純 SVG），可切換每日 / 每週 / 每月 */
 export function TrendChart({ code, market, name }: Props) {
+  const [interval, setInterval] = useState<TrendInterval>("day");
   const query = trpc.stock.trend.useQuery(
-    { code: code ?? "", market: (market as "tse" | "otc") ?? undefined },
+    { code: code ?? "", market: (market as "tse" | "otc") ?? undefined, interval },
     { enabled: !!code, staleTime: 5 * 60_000, retry: false },
   );
 
@@ -58,7 +67,7 @@ export function TrendChart({ code, market, name }: Props) {
     return (
       <div className="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center">
         <p className="text-sm text-foreground/80">請先從上方清單點選一檔股票</p>
-        <p className="text-xs text-muted-foreground">點選後這裡會顯示近 60 個交易日的收盤價走勢與成交量</p>
+        <p className="text-xs text-muted-foreground">點選後這裡會顯示收盤價走勢與成交量，可切換每日 / 每週 / 每月</p>
       </div>
     );
   }
@@ -106,16 +115,37 @@ export function TrendChart({ code, market, name }: Props) {
             </span>
           </div>
           <p className="mt-1 text-[11px] text-muted-foreground">
-            近 <span className="num text-foreground/80">{points.length}</span> 個交易日 ·{" "}
+            近 <span className="num text-foreground/80">{points.length}</span>{" "}
+            {interval === "day" ? "個交易日" : interval === "week" ? "週" : "個月"} ·{" "}
             <span className="num text-foreground/80">{geom.first.date}</span> ~{" "}
             <span className="num text-foreground/80">{geom.last.date}</span> · {query.data.source}
           </p>
         </div>
-        <div className="text-right">
-          <div className="num text-xl font-bold text-foreground">{fmtPrice(geom.last.close)}</div>
-          <div className={cn("num text-xs font-bold", up ? "text-up" : "text-down")}>
-            區間 {up ? "+" : ""}
-            {geom.changePct.toFixed(2)}%
+        <div className="flex items-center gap-3">
+          <div className="flex overflow-hidden rounded-md border border-border" role="group" aria-label="走勢週期">
+            {INTERVALS.map((iv) => (
+              <button
+                key={iv}
+                type="button"
+                onClick={() => setInterval(iv)}
+                aria-pressed={interval === iv}
+                className={cn(
+                  "px-2.5 py-1 text-[11px] font-medium transition-colors",
+                  interval === iv
+                    ? "bg-amber text-[#14181f]"
+                    : "bg-transparent text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {TREND_INTERVAL_LABEL[iv]}
+              </button>
+            ))}
+          </div>
+          <div className="text-right">
+            <div className="num text-xl font-bold text-foreground">{fmtPrice(geom.last.close)}</div>
+            <div className={cn("num text-xs font-bold", up ? "text-up" : "text-down")}>
+              區間 {up ? "+" : ""}
+              {geom.changePct.toFixed(2)}%
+            </div>
           </div>
         </div>
       </div>
