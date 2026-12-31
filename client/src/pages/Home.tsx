@@ -255,7 +255,7 @@ export default function Home() {
             <div className="flex items-center gap-2">
               <h2 className="text-sm font-bold tracking-wide text-foreground">個股走勢</h2>
               <span className="rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground">
-                近 60 個交易日 · 收盤價與成交量
+                每日 / 每週 / 每月 · 收盤價與成交量
               </span>
             </div>
             <span className="text-[11px] text-muted-foreground">點選清單任一檔切換</span>
