@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { makeCaller } from "./_core/test-caller";
+import { aggregateTrend } from "../shared/stock";
 
 vi.mock("./_core/auth", () => {
   class AuthError extends Error {}
@@ -275,7 +276,43 @@ describe("stock.trend", () => {
     const res = await caller.stock.trend({ code: "2330" });
     expect(res.available).toBe(true);
     if (res.available) expect(res.points).toHaveLength(2);
-    expect(ts.getTrend).toHaveBeenCalledWith("2330", "tse");
+    expect(ts.getTrend).toHaveBeenCalledWith("2330", "tse", "day");
+  });
+
+  it("passes the requested interval (week / month) through to the service", async () => {
+    vi.mocked(q.findWatchByCode).mockResolvedValueOnce(null as never);
+    vi.mocked(ts.findSymbol).mockResolvedValueOnce({ code: "2330", name: "台積電", market: "tse", industry: null } as never);
+    vi.mocked(ts.getTrend).mockResolvedValueOnce({
+      code: "2330",
+      market: "tse",
+      points: [
+        { date: "2026-11-28", close: 2100, lots: 90000 },
+        { date: "2026-12-26", close: 2175, lots: 80000 },
+      ],
+      source: "證交所 STOCK_DAY 每日行情",
+    });
+    const caller = makeCaller(anonymous);
+
+    const res = await caller.stock.trend({ code: "2330", interval: "month" });
+    expect(res.available).toBe(true);
+    expect(ts.getTrend).toHaveBeenCalledWith("2330", "tse", "month");
+  });
+
+  it("aggregates daily points into weekly and monthly bars", () => {
+    const daily = [
+      { date: "2026-12-21", close: 100, lots: 10 },
+      { date: "2026-12-22", close: 105, lots: 20 },
+      { date: "2026-12-28", close: 110, lots: 30 },
+      { date: "2026-12-29", close: 120, lots: 40 },
+    ];
+    const weekly = aggregateTrend(daily, "week");
+    expect(weekly).toEqual([
+      { date: "2026-12-22", close: 105, lots: 30 },
+      { date: "2026-12-29", close: 120, lots: 70 },
+    ]);
+    const monthly = aggregateTrend(daily, "month");
+    expect(monthly).toEqual([{ date: "2026-12-29", close: 120, lots: 100 }]);
+    expect(aggregateTrend(daily, "day")).toEqual(daily);
   });
 
   it("reports unavailable when the exchange has no daily data", async () => {
