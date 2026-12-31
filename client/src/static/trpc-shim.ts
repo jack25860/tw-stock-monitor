@@ -329,6 +329,78 @@ export interface BoardData {
   fetchedAt: string;
 }
 
+// ── 盤中即時報價（鉅亨網公開 API，有 CORS 標頭，盤中會更新） ──────────────────
+// 證交所 MIS 沒有 CORS 標頭，瀏覽器無法直連；鉅亨網的報價端點可以，
+// 因此靜態版改用它取盤中即時價，抓不到時退回 STOCK_DAY_ALL 收盤行情。
+interface CnyesQuote {
+  "0"?: string;
+  "6"?: number;
+  "11"?: number;
+  "12"?: number;
+  "13"?: number;
+  "19"?: number;
+  "21"?: number;
+  "56"?: number;
+  "200007"?: number;
+  "200009"?: string;
+  "200010"?: string;
+  "200013"?: number;
+  "200067"?: number;
+}
+
+async function loadLiveQuotes(codes: string[]): Promise<Map<string, Quote>> {
+  const out = new Map<string, Quote>();
+  if (codes.length === 0) return out;
+  const symbols = codes.map((c) => `TWS:${c}:STOCK`).join(",");
+  const url = `https://ws.api.cnyes.com/ws/api/v1/quote/quotes/${encodeURIComponent(symbols)}`;
+  const body = await getJson<{ statusCode?: number; data?: CnyesQuote[] }>(url);
+  if (body?.statusCode !== 200 || !Array.isArray(body.data)) return out;
+
+  for (const d of body.data) {
+    const code = (d["200010"] ?? "").trim();
+    if (!code) continue;
+    const price = num(d["6"]);
+    const prevClose = num(d["21"]);
+    const change = num(d["11"]);
+    const volumeLots = num(d["200013"]);
+    const ts = num(d["200007"]);
+    const date = ts ? new Date(ts * 1000 + 8 * 3600 * 1000).toISOString().slice(0, 10) : null;
+    const time = ts
+      ? new Date(ts * 1000 + 8 * 3600 * 1000).toISOString().slice(11, 19)
+      : null;
+    out.set(code, {
+      code,
+      name: (d["200009"] ?? "").trim(),
+      market: "tse",
+      price: price ?? prevClose,
+      prevClose,
+      open: num(d["19"]),
+      high: num(d["12"]),
+      low: num(d["13"]),
+      change: change ?? null,
+      changePercent: num(d["56"]),
+      volumeLots,
+      tradeValue: num(d["200067"]),
+      lastVolumeLots: null,
+      time,
+      date,
+      live: true,
+      source: "mis",
+    });
+  }
+  return out;
+}
+
+/** 台股盤中交易時間進度 0~1（09:00–13:30）；非盤中回傳 null */
+function sessionProgressNow(now = new Date()): number | null {
+  const taipei = new Date(now.getTime() + 8 * 3600 * 1000);
+  const day = taipei.getUTCDay();
+  if (day === 0 || day === 6) return null;
+  const mins = taipei.getUTCHours() * 60 + taipei.getUTCMinutes();
+  if (mins < 9 * 60 || mins >= 13 * 60 + 30) return null;
+  return Math.min(1, Math.max(0.06, (mins - 9 * 60) / 270));
+}
+
 async function fetchBoard(): Promise<BoardData> {
   const items = readWatch();
   if (items.length === 0) {
@@ -336,9 +408,23 @@ async function fetchBoard(): Promise<BoardData> {
   }
   const book = await loadCloseBook();
   const anchor = book.date ?? todayTaipei();
-  const quotes: (Quote | null)[] = items.map((it) => (it.market === "tse" ? (book.map.get(it.code) ?? null) : null));
+
+  // 先取盤中即時報價（每次重新整理都重新抓，不快取），失敗才退回收盤行情
+  let live = new Map<string, Quote>();
+  try {
+    live = await loadLiveQuotes(items.map((it) => it.code));
+  } catch {
+    // 即時報價失敗時退回收盤行情
+  }
+
+  const quotes: (Quote | null)[] = items.map((it) => {
+    const lq = live.get(it.code);
+    if (lq) return lq;
+    return it.market === "tse" ? (book.map.get(it.code) ?? null) : null;
+  });
   const volume: (VolumeStat | null)[] = items.map(() => null);
   const sparklines: (number[] | null)[] = items.map(() => null);
+  const progress = sessionProgressNow();
 
   let next = 0;
   const worker = async () => {
@@ -352,11 +438,12 @@ async function fetchBoard(): Promise<BoardData> {
         const prior = rows.filter((r) => r.date < (q.date ?? anchor)).slice(-20);
         if (prior.length >= 5) {
           const avg = prior.reduce((s, r) => s + r.lots, 0) / prior.length;
-          const est = q.volumeLots ?? 0;
+          const liveProgress = q.live ? progress : null;
+          const est = liveProgress != null ? (q.volumeLots ?? 0) / liveProgress : (q.volumeLots ?? 0);
           const ratio = avg > 0 ? est / avg : 0;
           const level: VolumeLevel | null =
             ratio >= 3 ? "explosive" : ratio >= 2 ? "heavy" : ratio >= 1.5 ? "elevated" : null;
-          volume[i] = { avgLots: avg, days: prior.length, estLots: est, ratio, level, sessionProgress: null };
+          volume[i] = { avgLots: avg, days: prior.length, estLots: est, ratio, level, sessionProgress: liveProgress };
         }
         const closes = rows
           .filter((r) => r.close != null)
